@@ -558,6 +558,118 @@ test('Non-Windows host passes Ctrl+Alt+End and Ctrl+Alt+Delete through as normal
   }
 });
 
+test('Shortcut support is scoped to the desktop and preserves the localized desktop label', () => {
+  const { sent, input, stage, dispatchKey } = createStageHarness();
+  const marker = { code: 'F13', ctrlKey: true, shiftKey: true, isTrusted: true, timeStamp: 10 };
+  dispatchKey('keydown', marker);
+  dispatchKey('keyup', marker);
+  assert.deepEqual(sent.map(e => e.code), ['F13', 'F13']);
+  input.setShortcutSupport(true);
+  stage.setAttribute('aria-label', 'Bureau à distance');
+  input.setShortcutSupport(true);
+  input.setShortcutSupport(true);
+  assert.equal(stage.getAttribute('aria-label'), 'Bureau à distance (Shortcut forwarding)');
+  input.setShortcutSupport(false);
+  assert.equal(stage.getAttribute('aria-label'), 'Bureau à distance');
+});
+
+test('Shortcut prefixes restore all modifiers, repeats and releases without sending marker keys', () => {
+  const { sent, input, dispatchKey } = createStageHarness();
+  input.setShortcutSupport(true);
+  for (let bits = 2; bits < 16; bits++) {
+    const marker = { code: 'F' + (13 + (bits & 7)), altKey: bits < 8, ctrlKey: true, shiftKey: true, isTrusted: true, timeStamp: 10 };
+    for (const type of ['keydown', 'keydown', 'keyup']) {
+      assert.equal(dispatchKey('keydown', marker).prevented, true);
+      assert.equal(dispatchKey('keyup', marker).prevented, true);
+      dispatchKey(type, {
+        code: 'Space', isTrusted: true, timeStamp: 20, repeat: sent.length === 1,
+        getModifierState: name => name === 'CapsLock',
+      });
+    }
+    assert.deepEqual(sent.map(e => [e.code, e.action, e.modifiers, e.repeat]), [
+      ['Space', 'down', 16 | bits, false],
+      ['Space', 'down', 16 | bits, true],
+      ['Space', 'up', 16, false],
+    ]);
+    sent.length = 0;
+  }
+});
+
+test('Shortcut prefixes cannot leak across keys, focus changes, timeouts or disabled mode', () => {
+  for (const reset of ['blur', 'timeout', 'disable', 'consumed', 'untrusted', 'child']) {
+    const { input, sent, dispatchKey, dispatchStage } = createStageHarness();
+    input.setShortcutSupport(true);
+    const marker = { code: 'F13', ctrlKey: true, shiftKey: true, isTrusted: reset !== 'untrusted', timeStamp: 1 };
+    if (reset === 'child') marker.target = {};
+    dispatchKey('keydown', marker);
+    dispatchKey('keyup', marker);
+    if (reset === 'blur') dispatchStage('blur');
+    if (reset === 'disable') input.setShortcutSupport(false);
+    if (reset === 'consumed') dispatchKey('keydown', { code: 'KeyT', isTrusted: true, timeStamp: 2 });
+    dispatchKey('keydown', { code: 'KeyW', isTrusted: true, timeStamp: reset === 'timeout' ? 252 : 3 });
+    assert.equal(sent.at(-1).modifiers, 0, reset);
+  }
+});
+
+test('forwarded Command+C uses the existing remote clipboard hook', () => {
+  let copies = 0;
+  const { input, sent, dispatchKey } = createStageHarness({ onRemoteClipboardAction: () => { copies++; } });
+  input.setShortcutSupport(true);
+  dispatchKey('keydown', { code: 'F13', ctrlKey: true, shiftKey: true, isTrusted: true, timeStamp: 10 });
+  dispatchKey('keyup', { code: 'F13', ctrlKey: true, shiftKey: true, isTrusted: true, timeStamp: 11 });
+  dispatchKey('keydown', { code: 'KeyC', isTrusted: true, timeStamp: 12 });
+  assert.equal(copies, 1);
+  assert.equal(sent[0].modifiers, 8);
+});
+
+test('Ctrl/Cmd swap preserves local clipboard gestures when forwarding to Windows', (t) => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => {
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else delete globalThis.navigator;
+  });
+  let copies = 0;
+  const { sent, dispatchKey } = createStageHarness({
+    nav: APPLE_NAV,
+    getHost: () => ({ platform: 'windows' }),
+    getSwapCtrlCmd: () => true,
+    onRemoteClipboardAction: () => { copies++; },
+  });
+  dispatchKey('keydown', { code: 'KeyC', metaKey: true, shiftKey: true });
+  assert.equal(sent.at(-1).modifiers, 3);
+  assert.equal(copies, 0);
+  dispatchKey('keyup', { code: 'KeyC' });
+  dispatchKey('keydown', { code: 'KeyC', metaKey: true });
+  assert.equal(sent.at(-1).modifiers, 2);
+  assert.equal(copies, 1);
+});
+
+test('removing shortcut support releases keys that are still down', () => {
+  const { sent, input, dispatchKey } = createStageHarness();
+  input.setShortcutSupport(true);
+  dispatchKey('keydown', { code: 'F13', ctrlKey: true, shiftKey: true, isTrusted: true, timeStamp: 1 });
+  dispatchKey('keyup', { code: 'F13', ctrlKey: true, shiftKey: true, isTrusted: true, timeStamp: 2 });
+  dispatchKey('keydown', { code: 'KeyL', isTrusted: true, timeStamp: 3 });
+  input.setShortcutSupport(false);
+  assert.deepEqual(sent.map(e => [e.code, e.action, e.modifiers]), [
+    ['KeyL', 'down', 8],
+    ['KeyL', 'up', 0],
+  ]);
+});
+
+test('ordinary typing and legacy Shift+F13 stay on the normal input path', () => {
+  const { input, sent, dispatchKey } = createStageHarness();
+  input.setShortcutSupport(true);
+  for (const code of ['KeyL', 'F13']) {
+    for (const type of ['keydown', 'keyup']) {
+      dispatchKey(type, { code, shiftKey: true, isTrusted: true, timeStamp: 10 });
+    }
+    assert.equal(sent[0].code, code);
+    assert.equal(sent[0].modifiers, 1);
+    sent.length = 0;
+  }
+});
+
 test('macOS Safari Cmd+V routes focus to contenteditable paste catcher without releasing keys, and Ctrl+V bypasses 80ms delay', async () => {
   const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', {

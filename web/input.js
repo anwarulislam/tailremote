@@ -33,7 +33,7 @@ export function canSwapCtrlCmd(hostPlatform, touchViewer = false) {
   return /Mac/i.test(plat) ? (hostPlatform === 'windows' || hostPlatform === 'linux') : hostPlatform === 'macos';
 }
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, magnifier, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
   const rawTransmit = send;
   let wireButtons = 0;
   function transmit(event) {
@@ -245,25 +245,18 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     wireHeld.add(code);
     return true;
   }
-  function modifiers(event) {
-    let flags =
-      (event?.shiftKey ? 1 : 0) |
+  function eventModifiers(event) {
+    return (event?.shiftKey ? 1 : 0) |
       (event?.ctrlKey ? 2 : 0) |
       (event?.altKey ? 4 : 0) |
       (event?.metaKey ? 8 : 0) |
       (event?.getModifierState?.('CapsLock') ? 16 : 0);
+  }
+  function modifiers(event) {
+    let flags = eventModifiers(event);
     if (swapEnabled()) flags = swapModBits(flags);
     for (const code of latched) flags |= modifierBits[code];
     return flags;
-  }
-  function eventModifiers(event) {
-    const flags =
-      (event?.shiftKey ? 1 : 0) |
-      (event?.ctrlKey ? 2 : 0) |
-      (event?.altKey ? 4 : 0) |
-      (event?.metaKey ? 8 : 0) |
-      (event?.getModifierState?.('CapsLock') ? 16 : 0);
-    return swapEnabled() ? swapModBits(flags) : flags;
   }
   function key(action, code, flags = 0, repeat = false) {
     queuedMove = null;
@@ -469,6 +462,20 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     { passive: false },
   );
 
+  // Advertise the focused desktop to the Mac app. Only the app controls capture.
+  const shortcutLabel = ' (Shortcut forwarding)';
+  let shortcutSupport = false;
+  let shortcutPrefix = null;
+  function setShortcutSupport(enabled) {
+    shortcutPrefix = null;
+    if (!enabled && shortcutSupport && wireHeld.size) releaseAll();
+    shortcutSupport = enabled;
+    const label = stage.getAttribute('aria-label') || '';
+    const base = label.endsWith(shortcutLabel) ? label.slice(0, -shortcutLabel.length) : label;
+    const next = enabled ? base + shortcutLabel : base;
+    if (next !== label) stage.setAttribute('aria-label', next);
+  }
+
   const hangulDegradedKeys = new Set(['', 'HangulMode', 'Process', 'Unidentified', 'Alt', 'AltGraph']);
   const hangulDegradedKeyCodes = new Set([21, 18, 229]);
   function rawKeyCode(event) {
@@ -496,6 +503,29 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   }
   function hardwareKey(event) {
     const down = event.type === 'keydown';
+    let localMods = eventModifiers(event);
+    if (shortcutSupport && event.isTrusted && event.target === stage) {
+      // Ctrl+Shift+F13…F20 encodes Command plus three modifier bits.
+      // Adding Option to the marker drops Command for Control/Option shortcuts.
+      const marker = localMods & 15;
+      if ((marker === 3 || marker === 7) && /^F(1[3-9]|20)$/.test(event.code)) {
+        event.preventDefault();
+        if (down) {
+          const bits = Number(event.code.slice(1)) - 13;
+          shortcutPrefix = { mods: bits | (marker === 3 ? 8 : 0), time: event.timeStamp };
+        }
+        return;
+      }
+      const prefix = shortcutPrefix;
+      shortcutPrefix = null;
+      if (prefix && event.timeStamp >= prefix.time && event.timeStamp - prefix.time <= 250) {
+        localMods = prefix.mods | (localMods & 16);
+        event.preventDefault();
+      }
+    }
+    // Decode native shortcuts and identify clipboard gestures before swapping for the host.
+    const clipboardShortcut = ((localMods & 9) === 8 || (localMods & 2) !== 0) && !(localMods & 4);
+    const mods = swapEnabled() ? swapModBits(localMods) : localMods;
     const raw = rawKeyCode(event);
     let code;
     if (down) {
@@ -508,7 +538,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         if (held.delete(prev)) {
           const prevWire = physicalToWire.get(prev) || prev;
           physicalToWire.delete(prev);
-          key('up', prevWire, eventModifiers(event), false);
+          key('up', prevWire, mods, false);
         }
       }
       if (code !== raw && !(event.repeat && prev)) {
@@ -524,7 +554,6 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       }
       if (!code) return;
     }
-    const mods = eventModifiers(event);
     if (down && getHost?.()?.platform === 'windows' &&
         (mods & 2) && (mods & 4) && !(mods & 8) &&
         (code === 'End' || code === 'Delete')) {
@@ -540,7 +569,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       }
     }
     if (down && !event.repeat && onBeforePaste && code === 'KeyV' &&
-        ((event.metaKey && !event.shiftKey) || event.ctrlKey) && !event.altKey) {
+        clipboardShortcut) {
       const isNativePaste = isMacClient
         ? (event.metaKey && !event.ctrlKey && !event.shiftKey)
         : (event.ctrlKey && !event.metaKey);
@@ -580,7 +609,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     }
     if (down && !event.repeat && onRemoteClipboardAction &&
         (code === 'KeyC' || code === 'KeyX') &&
-        ((event.metaKey && !event.shiftKey) || event.ctrlKey) && !event.altKey) {
+        clipboardShortcut) {
       enqueue(() => onRemoteClipboardAction());
     }
     event.preventDefault();
@@ -644,6 +673,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     zoom,
     touchViewer,
     touchCursor,
+    magnifier,
     softKeyboard,
     mode,
     state,
@@ -687,6 +717,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     metaChordKeys.clear();
     latched.clear();
     pendingModReleases.clear();
+    shortcutPrefix = null;
     if (hadLatched) onModifiersChange?.();
     if (emitWire) {
       const buttonsToRelease = wireButtons | state.buttons;
@@ -713,6 +744,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   });
   return {
     releaseAll,
+    setShortcutSupport,
     sendSas,
     openSoftKeyboard,
     closeSoftKeyboard,

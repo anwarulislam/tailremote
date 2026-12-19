@@ -4,6 +4,7 @@ import { viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
 import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
+import { createMagnifier } from './magnifier.js';
 import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
@@ -94,6 +95,9 @@ function startViewer() {
     input?.releaseAll?.();
   };
   const getCurrent = () => session?.current;
+  function syncShortcutSupport() {
+    input.setShortcutSupport(!touchViewer && host?.platform === 'macos' && !!prefs);
+  }
   const beginSelection = () => ++selectionGeneration;
   const getSelectionGeneration = () => selectionGeneration;
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
@@ -315,6 +319,7 @@ function startViewer() {
     syncCursorBaked();
     displaySwitcher?.refresh();
     prefs = null;
+    syncShortcutSupport();
     session.setSuppressAutoReconnect(true);
     try {
       const status = await api('/api/status');
@@ -391,6 +396,7 @@ function startViewer() {
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
+    syncShortcutSupport();
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
       prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
@@ -482,6 +488,7 @@ function startViewer() {
             syncCursorBaked();
             displaySwitcher?.refresh();
             prefs = null;
+            syncShortcutSupport();
             session.setSuppressAutoReconnect(true);
             overlay.showConnection(t('conn.noDisplay'), true);
             $('addVirtualButton').hidden = status.virtualDisplays === false;
@@ -595,6 +602,7 @@ function startViewer() {
     touchViewer,
     stage,
     touchCursor: $('touchCursor'),
+    magnifier: phoneViewer ? createMagnifier($('cursorMagnifier'), video, zoom) : null,
     softKeyboard: $('softKeyboard'),
     mode: () => prefs?.touch || 'trackpad',
     getHost,
@@ -675,6 +683,7 @@ function startViewer() {
     if (event.persisted) load();
   });
   onLanguageChange(() => {
+    syncShortcutSupport();
     if (display) {
       setLabel('displayButton', display.name);
       $('displayButton').title = t('toolbar.displayTitle');

@@ -147,10 +147,13 @@ export function getOverlay() {
 
 export function setTouchCursorShape(shape) {
   const touchCursor = $('touchCursor');
-  if (!touchCursor) return;
+  const stage = $('stage');
+  const cursorShape = $('cursorShape');
+  if (!touchCursor || !stage || !cursorShape) return;
   if (shape === 'none') {
     activeTouchCursorShape = 'none';
     touchCursor.style.display = 'none';
+    cursorShape.innerHTML = '';
     return;
   }
   touchCursor.style.display = '';
@@ -158,11 +161,10 @@ export function setTouchCursorShape(shape) {
   if (key === activeTouchCursorShape) return;
   activeTouchCursorShape = key;
   const spec = TOUCH_CURSORS[key];
-  const svg = touchCursor.querySelector('svg');
-  if (!svg) return;
-  touchCursor.style.setProperty('--cx', spec.cx + 'px');
-  touchCursor.style.setProperty('--cy', spec.cy + 'px');
-  svg.innerHTML = spec.svg;
+  // The magnifier references this same SVG group and inherits the hotspot.
+  stage.style.setProperty('--cx', spec.cx + 'px');
+  stage.style.setProperty('--cy', spec.cy + 'px');
+  cursorShape.innerHTML = spec.svg;
 }
 
 export function resetRemoteCursor() {

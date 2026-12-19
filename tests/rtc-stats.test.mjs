@@ -483,17 +483,20 @@ test('visibilitychange foreground watchdog checks decoded frame progress and rec
 test('setTouchCursorShape hides touch cursor on none and restores on default', async () => {
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
-  const svg = { innerHTML: '' };
-  const touchCursor = {
+  const cursorShape = { innerHTML: '<path/>' };
+  const touchCursor = { style: { display: '' } };
+  const stage = {
     style: {
-      display: '',
+      cursor: '',
       props: new Map(),
       setProperty(k, v) { this.props.set(k, v); },
     },
-    querySelector(sel) { return sel === 'svg' ? svg : null; },
+    classList: { remove() {}, add() {}, toggle() {} },
+    hidden: false,
   };
   const elements = new Map([
-    ['stage', { style: { cursor: '' }, classList: { remove() {}, add() {}, toggle() {} }, hidden: false }],
+    ['stage', stage],
+    ['cursorShape', cursorShape],
     ['touchCursor', touchCursor],
     ['authForm', { hidden: true, onsubmit: null }],
     ['authToken', { value: '', focus() {} }],
@@ -521,10 +524,15 @@ test('setTouchCursorShape hides touch cursor on none and restores on default', a
     assert.equal(touchCursor.style.display, 'none');
     overlay.setTouchCursorShape('default');
     assert.equal(touchCursor.style.display, '');
-    assert.notEqual(svg.innerHTML, '');
+    assert.notEqual(cursorShape.innerHTML, '');
+    assert.equal(stage.style.props.get('--cx'), '3.8px');
+    overlay.setTouchCursorShape('text');
+    assert.equal(stage.style.props.get('--cy'), '12px');
     overlay.setTouchCursorShape('none');
     assert.equal(touchCursor.style.display, 'none');
+    assert.equal(cursorShape.innerHTML, '');
     overlay.resetRemoteCursor();
+    assert.notEqual(cursorShape.innerHTML, '');
     assert.equal(touchCursor.style.display, '');
     assert.equal(elements.get('stage').style.cursor, '');
   } finally {

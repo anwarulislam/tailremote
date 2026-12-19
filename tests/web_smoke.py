@@ -47,6 +47,11 @@ WEB_SRC_DIR = REPO_ROOT / "web"
 MINIFY_SCRIPT = REPO_ROOT / "scripts" / "minify-web.py"
 
 
+class SmokeServer(http.server.ThreadingHTTPServer):
+    # Chrome preloads the viewer modules in a burst that can overflow Python's default backlog.
+    request_queue_size = 32
+
+
 def main() -> int:
     start = time.monotonic()
     chrome_path = find_chrome()
@@ -77,7 +82,7 @@ def main() -> int:
             },
         )
         handler = functools.partial(handler_cls, directory=str(web_dir))
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server = SmokeServer(("127.0.0.1", 0), handler)
         port = server.server_address[1]
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
         server_thread.start()
@@ -424,6 +429,11 @@ def main() -> int:
             if mac_after != {"label": "Matched (1280 × 800)", "disabled": True, "dotHidden": True}:
                 raise RuntimeError(f"Notched macOS fullscreen post-match mismatch: {mac_after!r}")
 
+            if not cdp.evaluate("document.getElementById('stage').getAttribute('aria-label').endsWith(' (Shortcut forwarding)')", session_id):
+                raise RuntimeError("Mac desktop did not advertise shortcut support")
+            if cdp.evaluate("document.getElementById('panel').textContent.includes('Command forwarding')", session_id):
+                raise RuntimeError("Viewer still contains the old forwarding dropdown")
+
             # 2) Notched MacBook fullscreen against Windows host
             status_state["platform"] = "windows"
             win_modes[:] = [{"width": 2560, "height": 1664}, {"width": 2560, "height": 1600}]
@@ -442,6 +452,8 @@ def main() -> int:
             ]
             mode_requests.clear()
             load_display_and_open_panel("win-1")
+            if cdp.evaluate("document.getElementById('stage').getAttribute('aria-label').includes('(Shortcut forwarding')", session_id):
+                raise RuntimeError("Shortcut forwarding leaked to another display")
             win_before = read_match_state()
             if win_before != {"label": "Match my screen (2560 × 1600)", "disabled": False, "dotHidden": False}:
                 raise RuntimeError(f"Notched Windows fullscreen pre-match mismatch: {win_before!r}")
